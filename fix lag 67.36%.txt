@@ -1,0 +1,76 @@
+-- KEEP REAL MAP ONLY (FIX FULL)
+
+local Lighting = game:GetService("Lighting")
+
+local GRAY = Color3.fromRGB(200,200,200)
+
+-- Lighting nhẹ
+Lighting.GlobalShadows = false
+Lighting.Brightness = 2
+Lighting.FogEnd = 9e9
+
+for _, v in pairs(Lighting:GetDescendants()) do
+    if v:IsA("PostEffect") then
+        v.Enabled = false
+    end
+end
+
+-- 🎯 Nhận diện object động (cần xóa)
+local function isDynamic(v)
+    return v:FindFirstChildOfClass("Humanoid") -- player / pet / NPC
+        or v:IsA("Tool")
+        or v.Name:lower():find("pet")
+        or v.Name:lower():find("drop")
+        or v.Name:lower():find("coin")
+        or v.Name:lower():find("orb")
+end
+
+-- 🎯 Xử lý
+local function optimize(v)
+    -- tắt effect
+    if v:IsA("ParticleEmitter")
+    or v:IsA("Trail")
+    or v:IsA("Beam") then
+        v.Enabled = false
+    end
+
+    -- xóa texture
+    if v:IsA("Decal") or v:IsA("Texture") then
+        v.Transparency = 1
+    end
+
+    -- ❌ OBJECT ĐỘNG → ẨN
+    if isDynamic(v) then
+        for _, p in pairs(v:GetDescendants()) do
+            if p:IsA("BasePart") then
+                p.Transparency = 1
+                p.CanCollide = false
+            end
+        end
+        return
+    end
+
+    -- 🧱 MAP → giữ toàn bộ
+    if v:IsA("BasePart") then
+        v.Material = Enum.Material.SmoothPlastic
+        v.Color = GRAY
+        v.CastShadow = false
+    end
+end
+
+-- Quét 1 lần
+for _, v in pairs(workspace:GetDescendants()) do
+    pcall(function()
+        optimize(v)
+    end)
+end
+
+-- Anti spawn
+workspace.DescendantAdded:Connect(function(v)
+    task.wait()
+    pcall(function()
+        optimize(v)
+    end)
+end)
+
+print("✅ FIX FULL: MAP GIỮ NGUYÊN - RÁC BIẾN MẤT")
