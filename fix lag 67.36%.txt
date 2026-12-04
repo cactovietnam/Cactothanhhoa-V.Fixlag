@@ -1,13 +1,14 @@
 -- ============================================================
--- ANIME ADVENTURES | ANTI-LAG V2 CHO CLOUDPHONE (DELTA)
+-- ANIME ADVENTURES | ANTI-LAG V3 CHO CLOUDPHONE (DELTA)
 -- ============================================================
 local CONFIG = {
-    ENEMY_MODE     = "block", -- "block" | "hide" | "delete"
-    BLOCK_COLOR    = Color3.fromRGB(255, 50, 50),
-    KILL_ALL_VFX   = true,
-    KILL_UNIT_ANIM = true,
-    SIMPLIFY_MAP   = true,
-    FPS_CAP        = 20,      -- 15-20 treo AFK, 30 nếu tự chơi, 0 = tắt khóa
+    ENEMY_MODE         = "block", -- "block" | "hide" | "delete"
+    BLOCK_COLOR        = Color3.fromRGB(255, 50, 50),
+    HIDE_OTHER_PLAYERS = true,    -- Ẩn toàn bộ người chơi khác + tên/level trên đầu
+    KILL_ALL_VFX       = true,    -- Xóa hiệu ứng skill (Particle, Beam, Trail...)
+    KILL_UNIT_ANIM     = true,    -- Tắt animation của unit (vẫn bấm nâng cấp bình thường)
+    SIMPLIFY_MAP       = true,    -- Làm trơn map, bỏ bóng/texture
+    FPS_CAP            = 20,      -- 15-20 treo AFK, 30 nếu tự chơi, 0 = không khóa
 }
 
 local env = (getgenv and getgenv()) or _G
@@ -52,10 +53,10 @@ if terrain then
     end)
 end
 
--- 2) Tiện ích phân biệt Quái vs Unit trong Anime Adventures
-local ENEMY_FOLDERS = { "_ENEMIES", "Enemies", "enemies", "_enemies", "Mobs", "_MOBS", "ClientEnemies" }
-local SHARED_FOLDERS = { "_UNITS", "Units", "_Units" } -- AA để chung cả quái và unit ở đây
-local FX_FOLDERS = { "_FX", "FX", "Effects", "_VFX", "VFX" }
+-- 2) Tiện ích phân biệt Quái / Unit / Player
+local ENEMY_FOLDERS  = { "_ENEMIES", "Enemies", "enemies", "_enemies", "Mobs", "_MOBS", "ClientEnemies" }
+local SHARED_FOLDERS = { "_UNITS", "Units", "_Units" }
+local FX_FOLDERS     = { "_FX", "FX", "Effects", "_VFX", "VFX" }
 
 local function safeDestroy(obj)
     task.defer(function()
@@ -80,14 +81,13 @@ local function isPlayerChar(m)
 end
 
 local function isPlayerUnit(model)
-    -- Unit của người chơi trong AA có _stats.player != nil hoặc có upgrade/total_spent
     local stats = model:FindFirstChild("_stats")
     if stats then
         local owner = stats:FindFirstChild("player") or stats:FindFirstChild("owner") or stats:FindFirstChild("Owner")
         if owner then
             if owner:IsA("ObjectValue") and owner.Value ~= nil then return true end
             if owner:IsA("StringValue") and owner.Value ~= "" then return true end
-            return false -- Có trường player nhưng trống -> chắc chắn là quái
+            return false
         end
         if stats:FindFirstChild("upgrade") or stats:FindFirstChild("total_spent") then
             return true
@@ -121,11 +121,90 @@ local function killAnim(model)
     end
 end
 
--- 3) Xử lý hiển thị cho từng bộ phận của Quái
+-- 3) Chức năng ẨN / HIỆN NGƯỜI CHƠI KHÁC (giữ nguyên nhân vật mình)
+local hidePlayersOn = CONFIG.HIDE_OTHER_PLAYERS
+local origTrans = setmetatable({}, { __mode = "k" })
+local origGui   = setmetatable({}, { __mode = "k" })
+local hookedChars = setmetatable({}, { __mode = "k" })
+
+local function setPlayerPartHidden(d, hide)
+    if not d or not d.Parent then return end
+    if d:IsA("BasePart") then
+        pcall(function()
+            d.LocalTransparencyModifier = hide and 1 or 0
+            if hide then d.CastShadow = false end
+        end)
+    elseif d:IsA("Decal") or d:IsA("Texture") then
+        pcall(function()
+            if hide then
+                if origTrans[d] == nil then origTrans[d] = d.Transparency end
+                d.Transparency = 1
+            elseif origTrans[d] ~= nil then
+                d.Transparency = origTrans[d]
+            end
+        end)
+    elseif d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
+        pcall(function()
+            if hide then
+                if origGui[d] == nil then origGui[d] = d.Enabled end
+                d.Enabled = false
+            elseif origGui[d] ~= nil then
+                d.Enabled = origGui[d]
+            end
+        end)
+    elseif d:IsA("Humanoid") then
+        pcall(function()
+            d.DisplayDistanceType = hide
+                and Enum.HumanoidDisplayDistanceType.None
+                or Enum.HumanoidDisplayDistanceType.Viewer
+        end)
+    elseif isVfx(d) then
+        pcall(function()
+            if d.Enabled ~= nil then d.Enabled = not hide end
+        end)
+    end
+end
+
+local function applyOtherChar(char, hide)
+    if not char or not char.Parent then return end
+    for _, d in ipairs(char:GetDescendants()) do
+        setPlayerPartHidden(d, hide)
+    end
+    if not hookedChars[char] then
+        hookedChars[char] = true
+        track(char.DescendantAdded:Connect(function(d)
+            if hidePlayersOn then setPlayerPartHidden(d, true) end
+        end))
+    end
+end
+
+local function applyAllOtherPlayers(hide)
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP and p.Character then
+            task.spawn(applyOtherChar, p.Character, hide)
+        end
+    end
+end
+
+local function hookOtherPlayer(p)
+    if p == LP then return end
+    if p.Character and hidePlayersOn then
+        task.spawn(applyOtherChar, p.Character, true)
+    end
+    track(p.CharacterAdded:Connect(function(char)
+        task.wait(0.1)
+        if hidePlayersOn then applyOtherChar(char, true) end
+    end))
+end
+
+for _, p in ipairs(Players:GetPlayers()) do hookOtherPlayer(p) end
+track(Players.PlayerAdded:Connect(hookOtherPlayer))
+
+-- 4) Xử lý Quái & Unit
 local currentMode = CONFIG.ENEMY_MODE
 local trackedEnemies = setmetatable({}, { __mode = "k" })
 local enemyCount = 0
-local updateCounterUI -- khai báo trước
+local updateCounterUI
 
 local function cleanEnemyPart(d, root, mode)
     if not d or not d.Parent then return end
@@ -150,7 +229,6 @@ local function cleanEnemyPart(d, root, mode)
                 d.Color = CONFIG.BLOCK_COLOR
                 if d:IsA("MeshPart") then d.TextureID = "" end
             else
-                -- Ẩn bằng LocalTransparencyModifier = 1 giúp GPU bỏ vẽ 100% mà không lỗi script game
                 d.Transparency = 1
                 d.LocalTransparencyModifier = 1
             end
@@ -181,7 +259,6 @@ local function processEnemy(model)
 
     applyEnemy(model, currentMode)
 
-    -- Canh thêm các bộ phận/khói/hiệu ứng load trễ sau khi spawn
     track(model.DescendantAdded:Connect(function(d)
         if currentMode == "delete" then
             safeDestroy(model)
@@ -203,7 +280,7 @@ local function optimizeUnit(model)
     end
 end
 
--- 4) Hook Folder Quái, Folder Chung (_UNITS) và Folder VFX
+-- 5) Hook Folder Quái, Folder Chung (_UNITS) và VFX
 local hooked = {}
 
 local function handleSharedChild(m)
@@ -248,14 +325,14 @@ end))
 
 if CONFIG.KILL_ALL_VFX then
     track(workspace.DescendantAdded:Connect(function(d)
-        if isVfx(d) then
+        if isVfx(d) and not isPlayerChar(d) then
             pcall(function() if d.Enabled ~= nil then d.Enabled = false end end)
             safeDestroy(d)
         end
     end))
 end
 
--- 5) Làm trơn map nhẹ nhàng
+-- 6) Làm trơn map
 if CONFIG.SIMPLIFY_MAP then
     task.spawn(function()
         local c = 0
@@ -277,9 +354,9 @@ if CONFIG.SIMPLIFY_MAP then
     end)
 end
 
--- 6) Thanh nổi gọn ở giữa-trên màn hình (kiểm tra trạng thái + đổi mode nhanh)
+-- 7) Thanh điều khiển nổi ở mép trên giữa màn hình
 local gui = Instance.new("ScreenGui")
-gui.Name = "AA_AntiLag_V2"
+gui.Name = "AA_AntiLag_V3"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 if not pcall(function() gui.Parent = CoreGui end) then
@@ -294,8 +371,8 @@ overlay.ZIndex = 1
 overlay.Parent = gui
 
 local bar = Instance.new("Frame")
-bar.Size = UDim2.new(0, 265, 0, 28)
-bar.Position = UDim2.new(0.5, -132, 0, 6)
+bar.Size = UDim2.new(0, 328, 0, 28)
+bar.Position = UDim2.new(0.5, -164, 0, 6)
 bar.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
 bar.BackgroundTransparency = 0.15
 bar.ZIndex = 10
@@ -309,7 +386,7 @@ local function makeBtn(text, x, w, color)
     b.BackgroundColor3 = Color3.fromRGB(35, 35, 48)
     b.TextColor3 = color
     b.Text = text
-    b.TextSize = 12
+    b.TextSize = 11
     b.Font = Enum.Font.GothamBold
     b.ZIndex = 11
     b.Parent = bar
@@ -317,9 +394,11 @@ local function makeBtn(text, x, w, color)
     return b
 end
 
-local btn3D   = makeBtn("3D: ON", 3, 72, Color3.fromRGB(120, 255, 120))
-local btnMode = makeBtn("Mode: BLOCK", 79, 102, Color3.fromRGB(255, 210, 90))
-local btnQ    = makeBtn("Q: 0", 185, 76, Color3.fromRGB(130, 210, 255))
+local btn3D   = makeBtn("3D: ON", 3, 68, Color3.fromRGB(120, 255, 120))
+local btnMode = makeBtn("Mode: BLOCK", 75, 96, Color3.fromRGB(255, 210, 90))
+local btnPlr  = makeBtn(hidePlayersOn and "Plr: HIDE" or "Plr: SHOW", 175, 78,
+    hidePlayersOn and Color3.fromRGB(255, 120, 120) or Color3.fromRGB(120, 255, 120))
+local btnQ    = makeBtn("Q: 0", 257, 68, Color3.fromRGB(130, 210, 255))
 
 local debugLabel = Instance.new("TextLabel")
 debugLabel.Size = UDim2.new(0, 340, 0, 44)
@@ -356,7 +435,13 @@ track(btnMode.MouseButton1Click:Connect(function()
     end
 end))
 
--- Bấm vào Q: 0 để quét lại & xem tên các folder trong workspace (nếu game đổi tên folder)
+track(btnPlr.MouseButton1Click:Connect(function()
+    hidePlayersOn = not hidePlayersOn
+    btnPlr.Text = hidePlayersOn and "Plr: HIDE" or "Plr: SHOW"
+    btnPlr.TextColor3 = hidePlayersOn and Color3.fromRGB(255, 120, 120) or Color3.fromRGB(120, 255, 120)
+    applyAllOtherPlayers(hidePlayersOn)
+end))
+
 track(btnQ.MouseButton1Click:Connect(function()
     scanWorkspaceFolders()
     if debugLabel.Visible then
@@ -375,6 +460,7 @@ end))
 
 env.__AA_LAG_CLEANUP = function()
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    pcall(function() applyAllOtherPlayers(false) end)
     pcall(function() RunService:Set3dRenderingEnabled(true) end)
     pcall(function() gui:Destroy() end)
 end
