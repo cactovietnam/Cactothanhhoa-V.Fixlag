@@ -1,34 +1,20 @@
 -- ============================================================
--- ANIME ADVENTURES | ULTRA ANTI-LAG CHO CLOUDPHONE (DELTA)
+-- ANIME ADVENTURES | ANTI-LAG V2 CHO CLOUDPHONE (DELTA)
 -- ============================================================
 local CONFIG = {
-    -- Chế độ xử lý quái:
-    --   "block"  : Biến quái thành 1 khối hộp trơn, mất hết animation & hiệu ứng (dễ nhìn)
-    --   "hide"   : Tàng hình hoàn toàn quái + xóa animation/hiệu ứng (nhẹ GPU nhất, 0 lỗi game)
-    --   "delete" : Xóa hẳn model quái khỏi màn hình client (nhẹ RAM/CPU nhất, hợp treo auto)
-    ENEMY_MODE      = "block",
-    BLOCK_COLOR     = Color3.fromRGB(255, 60, 60),
-    BLOCK_SIZE      = Vector3.new(2.2, 2.2, 2.2),
-
-    KILL_ALL_VFX    = true,   -- Xóa sạch Particle, Beam, Trail, hiệu ứng skill (giảm lag mạnh nhất)
-    KILL_UNIT_ANIM  = true,   -- Tắt animation của unit mình (vẫn giữ nguyên model để bấm nâng cấp)
-    SIMPLIFY_MAP    = true,   -- Làm trơn map (SmoothPlastic, tắt bóng/texture)
-    FPS_CAP         = 20,     -- Khóa FPS (15-20 cho treo AFK cloud phone, 30 nếu tự chơi; 0 = không khóa)
-    SHOW_AFK_BUTTON = true,   -- Hiện nút nhỏ bật/tắt Render 3D (màn hình đen treo AFK siêu mát)
-    BATCH           = 35,     -- Số object xử lý mỗi khung hình (tránh khựng lúc mới bật)
+    ENEMY_MODE     = "block", -- "block" | "hide" | "delete"
+    BLOCK_COLOR    = Color3.fromRGB(255, 50, 50),
+    KILL_ALL_VFX   = true,
+    KILL_UNIT_ANIM = true,
+    SIMPLIFY_MAP   = true,
+    FPS_CAP        = 20,      -- 15-20 treo AFK, 30 nếu tự chơi, 0 = tắt khóa
 }
 
--- Dọn kết nối cũ nếu chạy lại script nhiều lần trên Delta
 local env = (getgenv and getgenv()) or _G
-if env.__AA_LAG_CLEANUP then
-    pcall(env.__AA_LAG_CLEANUP)
-end
+if env.__AA_LAG_CLEANUP then pcall(env.__AA_LAG_CLEANUP) end
 
 local conns = {}
-local function track(conn)
-    table.insert(conns, conn)
-    return conn
-end
+local function track(c) table.insert(conns, c); return c end
 
 local Players    = game:GetService("Players")
 local Lighting   = game:GetService("Lighting")
@@ -36,32 +22,24 @@ local RunService = game:GetService("RunService")
 local CoreGui    = game:GetService("CoreGui")
 local LP         = Players.LocalPlayer
 
--- 1) Khóa FPS & hạ đồ họa nền
-if CONFIG.FPS_CAP and CONFIG.FPS_CAP > 0 and setfpscap then
-    pcall(setfpscap, CONFIG.FPS_CAP)
-end
+-- 1) Khóa FPS & hạ đồ họa
+if CONFIG.FPS_CAP > 0 and setfpscap then pcall(setfpscap, CONFIG.FPS_CAP) end
+pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
 
-pcall(function()
-    settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
-    settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level04
-end)
-
-pcall(function()
-    Lighting.GlobalShadows = false
-    Lighting.ShadowSoftness = 0
-    Lighting.FogEnd = 9e9
-    for _, v in ipairs(Lighting:GetChildren()) do
-        if v:IsA("PostEffect") then
-            v.Enabled = false
-        elseif v:IsA("Atmosphere") then
-            v.Density = 0
-            v.Glare = 0
-            v.Haze = 0
-        elseif v:IsA("Clouds") then
-            v.Enabled = false
+local function applyLighting()
+    pcall(function()
+        Lighting.GlobalShadows = false
+        Lighting.FogEnd = 9e9
+        for _, v in ipairs(Lighting:GetChildren()) do
+            if v:IsA("PostEffect") or v:IsA("Clouds") then v.Enabled = false
+            elseif v:IsA("Atmosphere") then v.Density = 0; v.Glare = 0; v.Haze = 0 end
         end
-    end
-end)
+    end)
+end
+applyLighting()
+track(Lighting:GetPropertyChangedSignal("GlobalShadows"):Connect(function()
+    if Lighting.GlobalShadows then pcall(function() Lighting.GlobalShadows = false end) end
+end))
 
 local terrain = workspace:FindFirstChildOfClass("Terrain")
 if terrain then
@@ -74,17 +52,22 @@ if terrain then
     end)
 end
 
--- 2) Nhận diện folder game
-local ENEMY_FOLDERS = { "_ENEMIES", "Enemies", "enemies", "_enemies", "Mobs", "_MOBS" }
-local UNIT_FOLDERS  = { "_UNITS", "Units", "_Units" }
-local FX_FOLDERS    = { "_FX", "FX", "Effects", "_VFX", "VFX" }
+-- 2) Tiện ích phân biệt Quái vs Unit trong Anime Adventures
+local ENEMY_FOLDERS = { "_ENEMIES", "Enemies", "enemies", "_enemies", "Mobs", "_MOBS", "ClientEnemies" }
+local SHARED_FOLDERS = { "_UNITS", "Units", "_Units" } -- AA để chung cả quái và unit ở đây
+local FX_FOLDERS = { "_FX", "FX", "Effects", "_VFX", "VFX" }
 
-local function inAnyFolder(inst, nameList)
-    for _, n in ipairs(nameList) do
-        local f = workspace:FindFirstChild(n)
-        if f and inst:IsDescendantOf(f) then return true end
-    end
-    return false
+local function safeDestroy(obj)
+    task.defer(function()
+        if obj and obj.Parent then pcall(function() obj:Destroy() end) end
+    end)
+end
+
+local function isVfx(d)
+    return d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
+        or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles")
+        or d:IsA("Explosion") or d:IsA("Highlight")
+        or d:IsA("PointLight") or d:IsA("SpotLight") or d:IsA("SurfaceLight")
 end
 
 local function isPlayerChar(m)
@@ -96,40 +79,31 @@ local function isPlayerChar(m)
     return false
 end
 
-local function isOwnUnit(m)
-    return inAnyFolder(m, UNIT_FOLDERS)
-end
-
--- 3) Hàm dọn VFX & tắt Animation an toàn
-local function isVfxClass(d)
-    return d:IsA("ParticleEmitter")
-        or d:IsA("Trail")
-        or d:IsA("Beam")
-        or d:IsA("Fire")
-        or d:IsA("Smoke")
-        or d:IsA("Sparkles")
-        or d:IsA("Explosion")
-        or d:IsA("Highlight")
-        or d:IsA("PointLight")
-        or d:IsA("SpotLight")
-        or d:IsA("SurfaceLight")
-end
-
-local function safeDestroy(obj)
-    task.defer(function()
-        if obj and obj.Parent then
-            pcall(function() obj:Destroy() end)
+local function isPlayerUnit(model)
+    -- Unit của người chơi trong AA có _stats.player != nil hoặc có upgrade/total_spent
+    local stats = model:FindFirstChild("_stats")
+    if stats then
+        local owner = stats:FindFirstChild("player") or stats:FindFirstChild("owner") or stats:FindFirstChild("Owner")
+        if owner then
+            if owner:IsA("ObjectValue") and owner.Value ~= nil then return true end
+            if owner:IsA("StringValue") and owner.Value ~= "" then return true end
+            return false -- Có trường player nhưng trống -> chắc chắn là quái
         end
-    end)
+        if stats:FindFirstChild("upgrade") or stats:FindFirstChild("total_spent") then
+            return true
+        end
+    end
+    if model:GetAttribute("Owner") or model:GetAttribute("Player") or model:FindFirstChild("Range") then
+        return true
+    end
+    return false
 end
 
 local function killAnim(model)
     for _, d in ipairs(model:GetDescendants()) do
         if d:IsA("Animator") then
             pcall(function()
-                for _, t in ipairs(d:GetPlayingAnimationTracks()) do
-                    t:Stop(0)
-                end
+                for _, t in ipairs(d:GetPlayingAnimationTracks()) do t:Stop(0) end
             end)
             safeDestroy(d)
         elseif d:IsA("AnimationController") then
@@ -147,196 +121,147 @@ local function killAnim(model)
     end
 end
 
--- 4) Xử lý Model Quái
-local processed = setmetatable({}, { __mode = "k" })
+-- 3) Xử lý hiển thị cho từng bộ phận của Quái
+local currentMode = CONFIG.ENEMY_MODE
+local trackedEnemies = setmetatable({}, { __mode = "k" })
+local enemyCount = 0
+local updateCounterUI -- khai báo trước
 
-local function processEnemy(model)
-    if not model or not model:IsA("Model") or processed[model] then return end
-    if isPlayerChar(model) or isOwnUnit(model) then return end
-    processed[model] = true
-
-    -- Chế độ 1: Xóa hẳn khỏi client
-    if CONFIG.ENEMY_MODE == "delete" then
-        safeDestroy(model)
+local function cleanEnemyPart(d, root, mode)
+    if not d or not d.Parent then return end
+    if d:IsA("Animator") or d:IsA("AnimationController") then
+        safeDestroy(d)
         return
     end
-
-    killAnim(model)
-
-    -- Chế độ 2: Tàng hình hoàn toàn (an toàn 100%, không lỗi script game tìm bộ phận)
-    if CONFIG.ENEMY_MODE == "hide" then
-        local c = 0
-        for _, d in ipairs(model:GetDescendants()) do
-            if d:IsA("BasePart") then
-                pcall(function()
-                    d.Transparency = 1
-                    d.LocalTransparencyModifier = 1
-                    d.CastShadow = false
-                    d.CanCollide = false
-                end)
-            elseif isVfxClass(d) or d:IsA("Decal") or d:IsA("Texture")
-                or d:IsA("SurfaceAppearance") or d:IsA("BillboardGui") or d:IsA("Sound") then
-                safeDestroy(d)
-            end
-            c = c + 1
-            if c % CONFIG.BATCH == 0 then RunService.Heartbeat:Wait() end
-        end
+    if isVfx(d) or d:IsA("Decal") or d:IsA("Texture") or d:IsA("SurfaceAppearance")
+        or d:IsA("Accessory") or d:IsA("Clothing") or d:IsA("ShirtGraphic")
+        or d:IsA("BillboardGui") or d:IsA("Sound") then
+        safeDestroy(d)
         return
     end
-
-    -- Chế độ 3: Biến thành khối hộp trơn (block)
-    local root = model:FindFirstChild("HumanoidRootPart")
-        or model.PrimaryPart
-        or model:FindFirstChildWhichIsA("BasePart")
-
-    local c = 0
-    for _, d in ipairs(model:GetDescendants()) do
-        if d ~= root then
-            if isVfxClass(d) or d:IsA("Decal") or d:IsA("Texture")
-                or d:IsA("SurfaceAppearance") or d:IsA("Accessory")
-                or d:IsA("Clothing") or d:IsA("ShirtGraphic")
-                or d:IsA("SpecialMesh") or d:IsA("BillboardGui")
-                or d:IsA("Sound") or d:IsA("BasePart") then
-                safeDestroy(d)
-            end
-        end
-        c = c + 1
-        if c % CONFIG.BATCH == 0 then RunService.Heartbeat:Wait() end
-    end
-
-    if root and root.Parent then
+    if d:IsA("BasePart") then
         pcall(function()
-            root.Transparency = 0
-            root.LocalTransparencyModifier = 0
-            root.Material = Enum.Material.SmoothPlastic
-            root.Color = CONFIG.BLOCK_COLOR
-            root.CastShadow = false
-            root.CanCollide = false
-            root.Size = CONFIG.BLOCK_SIZE
-            if root:IsA("Part") then
-                root.Shape = Enum.PartType.Block
-            elseif root:IsA("MeshPart") then
-                root.TextureID = ""
-            end
-            for _, child in ipairs(root:GetChildren()) do
-                if child:IsA("SpecialMesh") or child:IsA("Decal") or child:IsA("Texture") then
-                    child:Destroy()
-                end
+            d.CastShadow = false
+            d.CanCollide = false
+            if mode == "block" and d == root then
+                d.Transparency = 0
+                d.LocalTransparencyModifier = 0
+                d.Material = Enum.Material.SmoothPlastic
+                d.Color = CONFIG.BLOCK_COLOR
+                if d:IsA("MeshPart") then d.TextureID = "" end
+            else
+                -- Ẩn bằng LocalTransparencyModifier = 1 giúp GPU bỏ vẽ 100% mà không lỗi script game
+                d.Transparency = 1
+                d.LocalTransparencyModifier = 1
             end
         end)
     end
 end
 
--- 5) Tối ưu Unit của người chơi (chỉ tắt animation + VFX, giữ nguyên để bấm nâng cấp)
-local function optimizeUnit(model)
-    if not CONFIG.KILL_UNIT_ANIM or not model or not model:IsA("Model") or processed[model] then return end
-    processed[model] = true
+local function applyEnemy(model, mode)
+    if not model or not model.Parent then return end
+    if mode == "delete" then
+        safeDestroy(model)
+        return
+    end
     killAnim(model)
+    local root = model:FindFirstChild("HumanoidRootPart")
+        or model.PrimaryPart
+        or model:FindFirstChildWhichIsA("BasePart")
     for _, d in ipairs(model:GetDescendants()) do
-        if isVfxClass(d) then
-            pcall(function() if d.Enabled ~= nil then d.Enabled = false end end)
-            safeDestroy(d)
-        elseif d:IsA("BasePart") then
-            pcall(function() d.CastShadow = false end)
-        end
+        cleanEnemyPart(d, root, mode)
     end
 end
 
--- 6) Hook Folder Quái, Unit và VFX
-local hooked = {}
-local function hookEnemyFolder(folder)
-    if hooked[folder] then return end
-    hooked[folder] = true
-    for _, m in ipairs(folder:GetChildren()) do
-        task.spawn(processEnemy, m)
-    end
-    track(folder.ChildAdded:Connect(function(m)
-        task.wait(0.05) -- đợi model load xong HumanoidRootPart
-        processEnemy(m)
-    end))
-end
+local function processEnemy(model)
+    if not model or not model:IsA("Model") or trackedEnemies[model] or isPlayerChar(model) then return end
+    trackedEnemies[model] = true
+    enemyCount = enemyCount + 1
+    if updateCounterUI then updateCounterUI() end
 
-local foundEnemyFolder = false
-for _, name in ipairs(ENEMY_FOLDERS) do
-    local f = workspace:FindFirstChild(name)
-    if f then
-        foundEnemyFolder = true
-        hookEnemyFolder(f)
-    end
-end
+    applyEnemy(model, currentMode)
 
--- Tự bắt nếu folder quái xuất hiện sau lúc vào trận
-track(workspace.ChildAdded:Connect(function(child)
-    for _, name in ipairs(ENEMY_FOLDERS) do
-        if child.Name == name then
-            foundEnemyFolder = true
-            hookEnemyFolder(child)
+    -- Canh thêm các bộ phận/khói/hiệu ứng load trễ sau khi spawn
+    track(model.DescendantAdded:Connect(function(d)
+        if currentMode == "delete" then
+            safeDestroy(model)
             return
         end
+        local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+        cleanEnemyPart(d, root, currentMode)
+    end))
+end
+
+local optimizedUnits = setmetatable({}, { __mode = "k" })
+local function optimizeUnit(model)
+    if not CONFIG.KILL_UNIT_ANIM or not model or not model:IsA("Model") or optimizedUnits[model] then return end
+    optimizedUnits[model] = true
+    killAnim(model)
+    for _, d in ipairs(model:GetDescendants()) do
+        if isVfx(d) then safeDestroy(d)
+        elseif d:IsA("BasePart") then pcall(function() d.CastShadow = false end) end
     end
-    if CONFIG.KILL_ALL_VFX then
-        for _, name in ipairs(FX_FOLDERS) do
-            if child.Name == name then
-                track(child.ChildAdded:Connect(safeDestroy))
-                for _, fx in ipairs(child:GetChildren()) do safeDestroy(fx) end
-                return
-            end
-        end
+end
+
+-- 4) Hook Folder Quái, Folder Chung (_UNITS) và Folder VFX
+local hooked = {}
+
+local function handleSharedChild(m)
+    if not m or not m:IsA("Model") or isPlayerChar(m) then return end
+    m:WaitForChild("_stats", 0.5)
+    task.wait(0.05)
+    if not m.Parent then return end
+    if isPlayerUnit(m) then
+        optimizeUnit(m)
+    else
+        processEnemy(m)
     end
+end
+
+local function hookFolder(f, kind)
+    if not f or hooked[f] then return end
+    hooked[f] = true
+    if kind == "enemy" then
+        for _, m in ipairs(f:GetChildren()) do task.spawn(processEnemy, m) end
+        track(f.ChildAdded:Connect(function(m) task.wait(0.05); processEnemy(m) end))
+    elseif kind == "shared" then
+        for _, m in ipairs(f:GetChildren()) do task.spawn(handleSharedChild, m) end
+        track(f.ChildAdded:Connect(function(m) task.spawn(handleSharedChild, m) end))
+    elseif kind == "fx" and CONFIG.KILL_ALL_VFX then
+        for _, fx in ipairs(f:GetChildren()) do safeDestroy(fx) end
+        track(f.ChildAdded:Connect(safeDestroy))
+    end
+end
+
+local function scanWorkspaceFolders()
+    for _, n in ipairs(ENEMY_FOLDERS) do hookFolder(workspace:FindFirstChild(n), "enemy") end
+    for _, n in ipairs(SHARED_FOLDERS) do hookFolder(workspace:FindFirstChild(n), "shared") end
+    for _, n in ipairs(FX_FOLDERS) do hookFolder(workspace:FindFirstChild(n), "fx") end
+end
+scanWorkspaceFolders()
+
+track(workspace.ChildAdded:Connect(function(c)
+    for _, n in ipairs(ENEMY_FOLDERS) do if c.Name == n then hookFolder(c, "enemy"); return end end
+    for _, n in ipairs(SHARED_FOLDERS) do if c.Name == n then hookFolder(c, "shared"); return end end
+    for _, n in ipairs(FX_FOLDERS) do if c.Name == n then hookFolder(c, "fx"); return end end
 end))
 
--- Fallback: nếu game đổi tên folder quái, tự quét theo Humanoid & AnimationController
-if not foundEnemyFolder then
-    local function maybeEnemy(d)
-        if (d:IsA("Humanoid") or d:IsA("AnimationController")) and d.Parent and d.Parent:IsA("Model") then
-            task.defer(processEnemy, d.Parent)
-        end
-    end
-    track(workspace.DescendantAdded:Connect(maybeEnemy))
-    for _, d in ipairs(workspace:GetDescendants()) do
-        maybeEnemy(d)
-    end
-end
-
--- Hook Unit để giảm lag animation khi đặt nhiều unit
-if CONFIG.KILL_UNIT_ANIM then
-    for _, name in ipairs(UNIT_FOLDERS) do
-        local uf = workspace:FindFirstChild(name)
-        if uf then
-            for _, u in ipairs(uf:GetChildren()) do task.spawn(optimizeUnit, u) end
-            track(uf.ChildAdded:Connect(function(u)
-                task.wait(0.1)
-                optimizeUnit(u)
-            end))
-        end
-    end
-end
-
--- Chặn toàn bộ hiệu ứng VFX mới sinh ra
 if CONFIG.KILL_ALL_VFX then
-    for _, name in ipairs(FX_FOLDERS) do
-        local f = workspace:FindFirstChild(name)
-        if f then
-            for _, fx in ipairs(f:GetChildren()) do safeDestroy(fx) end
-            track(f.ChildAdded:Connect(safeDestroy))
-        end
-    end
-
     track(workspace.DescendantAdded:Connect(function(d)
-        if isVfxClass(d) then
+        if isVfx(d) then
             pcall(function() if d.Enabled ~= nil then d.Enabled = false end end)
             safeDestroy(d)
         end
     end))
 end
 
--- 7) Làm nhẹ Map 1 lần (chạy theo nhịp tránh treo máy)
+-- 5) Làm trơn map nhẹ nhàng
 if CONFIG.SIMPLIFY_MAP then
     task.spawn(function()
         local c = 0
         for _, d in ipairs(workspace:GetDescendants()) do
-            if not isPlayerChar(d) and not isOwnUnit(d) and not inAnyFolder(d, ENEMY_FOLDERS) then
-                if isVfxClass(d) or d:IsA("Decal") or d:IsA("Texture") or d:IsA("SurfaceAppearance") then
+            if not isPlayerChar(d) then
+                if isVfx(d) or d:IsA("Decal") or d:IsA("Texture") or d:IsA("SurfaceAppearance") then
                     safeDestroy(d)
                 elseif d:IsA("BasePart") then
                     pcall(function()
@@ -347,68 +272,109 @@ if CONFIG.SIMPLIFY_MAP then
                 end
             end
             c = c + 1
-            if c % CONFIG.BATCH == 0 then RunService.Heartbeat:Wait() end
+            if c % 40 == 0 then RunService.Heartbeat:Wait() end
         end
     end)
 end
 
--- 8) Nút nổi gọn bật/tắt Render 3D (chế độ màn hình đen treo AFK)
-local guiRef
-if CONFIG.SHOW_AFK_BUTTON then
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "AA_AntiLag_Btn"
-    gui.ResetOnSpawn = false
-    gui.IgnoreGuiInset = true
-    local ok = pcall(function() gui.Parent = CoreGui end)
-    if not ok then gui.Parent = LP:WaitForChild("PlayerGui") end
-    guiRef = gui
-
-    local overlay = Instance.new("Frame")
-    overlay.Size = UDim2.fromScale(1, 1)
-    overlay.BackgroundColor3 = Color3.fromRGB(10, 10, 14)
-    overlay.Visible = false
-    overlay.ZIndex = 1
-    overlay.Parent = gui
-
-    local info = Instance.new("TextLabel")
-    info.Size = UDim2.new(1, 0, 0, 50)
-    info.Position = UDim2.fromScale(0, 0.45)
-    info.BackgroundTransparency = 1
-    info.Text = "AFK MODE (3D OFF) - Bấm nút góc trên để bật lại hình"
-    info.TextColor3 = Color3.fromRGB(180, 255, 180)
-    info.TextSize = 18
-    info.Font = Enum.Font.GothamBold
-    info.Parent = overlay
-
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0, 96, 0, 32)
-    btn.Position = UDim2.new(1, -110, 0, 8)
-    btn.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
-    btn.TextColor3 = Color3.fromRGB(120, 255, 120)
-    btn.Text = "3D: ON"
-    btn.TextSize = 13
-    btn.Font = Enum.Font.GothamBold
-    btn.ZIndex = 10
-    btn.Parent = gui
-
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 6)
-    corner.Parent = btn
-
-    local renderOn = true
-    track(btn.MouseButton1Click:Connect(function()
-        renderOn = not renderOn
-        pcall(function() RunService:Set3dRenderingEnabled(renderOn) end)
-        overlay.Visible = not renderOn
-        btn.Text = renderOn and "3D: ON" or "3D: OFF"
-        btn.TextColor3 = renderOn and Color3.fromRGB(120, 255, 120) or Color3.fromRGB(255, 100, 100)
-    end))
+-- 6) Thanh nổi gọn ở giữa-trên màn hình (kiểm tra trạng thái + đổi mode nhanh)
+local gui = Instance.new("ScreenGui")
+gui.Name = "AA_AntiLag_V2"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+if not pcall(function() gui.Parent = CoreGui end) then
+    gui.Parent = LP:WaitForChild("PlayerGui")
 end
+
+local overlay = Instance.new("Frame")
+overlay.Size = UDim2.fromScale(1, 1)
+overlay.BackgroundColor3 = Color3.fromRGB(8, 8, 12)
+overlay.Visible = false
+overlay.ZIndex = 1
+overlay.Parent = gui
+
+local bar = Instance.new("Frame")
+bar.Size = UDim2.new(0, 265, 0, 28)
+bar.Position = UDim2.new(0.5, -132, 0, 6)
+bar.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+bar.BackgroundTransparency = 0.15
+bar.ZIndex = 10
+bar.Parent = gui
+Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 6)
+
+local function makeBtn(text, x, w, color)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(0, w, 1, -4)
+    b.Position = UDim2.new(0, x, 0, 2)
+    b.BackgroundColor3 = Color3.fromRGB(35, 35, 48)
+    b.TextColor3 = color
+    b.Text = text
+    b.TextSize = 12
+    b.Font = Enum.Font.GothamBold
+    b.ZIndex = 11
+    b.Parent = bar
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+    return b
+end
+
+local btn3D   = makeBtn("3D: ON", 3, 72, Color3.fromRGB(120, 255, 120))
+local btnMode = makeBtn("Mode: BLOCK", 79, 102, Color3.fromRGB(255, 210, 90))
+local btnQ    = makeBtn("Q: 0", 185, 76, Color3.fromRGB(130, 210, 255))
+
+local debugLabel = Instance.new("TextLabel")
+debugLabel.Size = UDim2.new(0, 340, 0, 44)
+debugLabel.Position = UDim2.new(0.5, -170, 0, 38)
+debugLabel.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+debugLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+debugLabel.TextSize = 11
+debugLabel.TextWrapped = true
+debugLabel.Visible = false
+debugLabel.ZIndex = 11
+debugLabel.Parent = gui
+
+updateCounterUI = function()
+    pcall(function() btnQ.Text = "Q: " .. tostring(enemyCount) end)
+end
+
+local renderOn = true
+track(btn3D.MouseButton1Click:Connect(function()
+    renderOn = not renderOn
+    pcall(function() RunService:Set3dRenderingEnabled(renderOn) end)
+    overlay.Visible = not renderOn
+    btn3D.Text = renderOn and "3D: ON" or "3D: OFF"
+    btn3D.TextColor3 = renderOn and Color3.fromRGB(120, 255, 120) or Color3.fromRGB(255, 90, 90)
+end))
+
+local modes = { "block", "hide", "delete" }
+local modeIdx = 1
+track(btnMode.MouseButton1Click:Connect(function()
+    modeIdx = (modeIdx % #modes) + 1
+    currentMode = modes[modeIdx]
+    btnMode.Text = "Mode: " .. string.upper(currentMode)
+    for m in pairs(trackedEnemies) do
+        if m and m.Parent then task.spawn(applyEnemy, m, currentMode) end
+    end
+end))
+
+-- Bấm vào Q: 0 để quét lại & xem tên các folder trong workspace (nếu game đổi tên folder)
+track(btnQ.MouseButton1Click:Connect(function()
+    scanWorkspaceFolders()
+    if debugLabel.Visible then
+        debugLabel.Visible = false
+        return
+    end
+    local names = {}
+    for _, c in ipairs(workspace:GetChildren()) do
+        if c:IsA("Folder") or c:IsA("Model") then
+            table.insert(names, c.Name .. "(" .. #c:GetChildren() .. ")")
+        end
+    end
+    debugLabel.Text = "WS: " .. table.concat(names, ", ")
+    debugLabel.Visible = true
+end))
 
 env.__AA_LAG_CLEANUP = function()
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
     pcall(function() RunService:Set3dRenderingEnabled(true) end)
-    if guiRef then pcall(function() guiRef:Destroy() end) end
+    pcall(function() gui:Destroy() end)
 end
-
-print("[AA Anti-Lag] Đã bật | Mode:", CONFIG.ENEMY_MODE, "| FPS Cap:", CONFIG.FPS_CAP)
